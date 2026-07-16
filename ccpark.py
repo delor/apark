@@ -232,3 +232,56 @@ def remove(conn, ref):
     conn.execute("DELETE FROM sessions WHERE id=?", (row["id"],))
     conn.commit()
     return True
+
+
+def compute_flag(check_back, today):
+    if not check_back:
+        return ""
+    d = datetime.date.fromisoformat(check_back)
+    if d < today:
+        return "OVERDUE"
+    if d == today:
+        return "DUE"
+    return ""
+
+
+def _rank_key(row, today):
+    cb = row["check_back"]
+    if cb:
+        d = datetime.date.fromisoformat(cb)
+        rank = 0 if d < today else (1 if d == today else 2)
+        return (rank, cb)
+    return (3, "9999-99-99")
+
+
+def _ordered(rows, today):
+    rows = list(rows)
+    rows.sort(key=lambda r: r["updated_at"], reverse=True)  # tie-break newest first
+    rows.sort(key=lambda r: _rank_key(r, today))            # stable primary sort
+    return rows
+
+
+def list_sessions(conn, *, status="waiting", all=False, repo=None, due=False, today=None):
+    today = today or datetime.date.today()
+    clauses, params = [], []
+    if not all:
+        clauses.append("status=?")
+        params.append(status)
+    if repo:
+        clauses.append("LOWER(project) LIKE ?")
+        params.append(f"%{repo.lower()}%")
+    q = "SELECT * FROM sessions"
+    if clauses:
+        q += " WHERE " + " AND ".join(clauses)
+    rows = conn.execute(q, params).fetchall()
+    if due:
+        rows = [r for r in rows if compute_flag(r["check_back"], today) in ("OVERDUE", "DUE")]
+    return _ordered(rows, today)
+
+
+def find_sessions(conn, query):
+    cols = ["title", "note", "recap", "last_prompt", "project", "tags"]
+    where = " OR ".join(f"LOWER(COALESCE({c},'')) LIKE ?" for c in cols)
+    like = f"%{query.lower()}%"
+    rows = conn.execute(f"SELECT * FROM sessions WHERE {where}", [like] * len(cols)).fetchall()
+    return _ordered(rows, datetime.date.today())
