@@ -108,7 +108,9 @@ User-provided (all optional): `note`, `recap`, `status`, `check_back`, `tags`.
 **Upsert on `session_id`.** Re-parking a session already in the DB updates the
 mutable fields (note, recap, status, check_back, tags, refreshed auto-metadata,
 `updated_at`) and keeps the same `id`. Fields not supplied on re-park are left
-as-is (not clobbered to NULL).
+as-is (not clobbered to NULL). **Exception:** re-parking a session whose status
+is `done`, without an explicit `--status`, reopens it to `waiting` — re-parking a
+resolved session means it's back in the waiting queue.
 
 ## Metadata extraction
 
@@ -136,8 +138,11 @@ When `add` (or `/park`) is invoked without an explicit session id:
   it explicitly to `ccpark add <id>`.
 - **From a bare terminal**, `ccpark add` with no id picks the
   most-recently-modified `.jsonl` under `~/.claude/projects/` and prints which
-  session it chose (`Using most recent session: "<title>" (<id>) in <cwd>`) so
-  the choice is visible before it commits.
+  session it chose (`Using most recent session: "<title>" (<id>) in <cwd>`).
+  This auto-detect is a last resort: with several sessions running, the newest
+  transcript on disk may belong to a different session, so the primary path
+  (and what `/park` does) is always to pass the explicit id from CC's scratchpad
+  path.
 
 ## CLI commands
 
@@ -151,8 +156,8 @@ Park (or re-park) a session.
 - `--note TEXT` freeform note.
 - `--status {waiting,active,done}` default `waiting`.
 - `--check-back DATE` optional `YYYY-MM-DD`.
-- `--recap TEXT` | `--recap -` (read stdin) | `--recap-file PATH` | (none →
-  leave unchanged / optionally open `$EDITOR` when interactive).
+- `--recap TEXT` | `--recap -` (read stdin) | (none → leave unchanged). The
+  `/park` flow pipes the CC-drafted recap in via `--recap -`.
 - `--tag TAG` (repeatable) → stored comma-joined.
 - Behavior: extract metadata, upsert on `session_id`, print the assigned `#id`
   and a one-line confirmation.
@@ -183,7 +188,8 @@ printing the command.
 
 ### `ccpark done ID` / `ccpark rm ID` / `ccpark edit ID [options]`
 - `done`: set `status='done'`, bump `updated_at`.
-- `rm`: delete the row (confirm unless `--yes`).
+- `rm`: delete the row directly — no confirmation prompt, so Claude Code can call
+  it non-interactively.
 - `edit`: update any of `--note/--status/--check-back/--tag/--recap`.
 
 ## Claude Code integration
