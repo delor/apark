@@ -180,7 +180,10 @@ def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
         set_if("pr_url", md.get("pr_url"))
         set_if("note", note)
         set_if("recap", recap)
-        set_if("status", status)
+        effective_status = status
+        if status is None and existing["status"] == "done":
+            effective_status = "waiting"
+        set_if("status", effective_status)
         set_if("check_back", check_back)
         set_if("tags", tags_val)
         sets.append("updated_at=?")
@@ -395,11 +398,12 @@ def cmd_resume(args, conn):
 
 
 def cmd_done(args, conn):
-    if resolve_ref(conn, args.ref) is None:
+    row = resolve_ref(conn, args.ref)
+    if row is None:
         print(f"error: session {args.ref} not found", file=sys.stderr)
         return 1
     mark_done(conn, args.ref)
-    print(f"Marked #{args.ref} done.")
+    print(f"Marked #{row['id']} done.")
     return 0
 
 
@@ -423,6 +427,10 @@ def cmd_edit(args, conn):
         kwargs["tags"] = args.tag
     if args.recap is not None:
         kwargs["recap"] = _read_recap(args.recap)
+    if not kwargs:
+        print("error: nothing to update (pass --note/--status/--check-back/--tag/--recap)",
+              file=sys.stderr)
+        return 1
     try:
         row = edit_session(conn, args.ref, **kwargs)
     except KeyError:

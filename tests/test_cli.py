@@ -56,3 +56,10 @@ def test_main_done_and_find(db, capsys):
 def test_main_unknown_ref_errors(db, capsys):
     assert ccpark.main(["show", "999"]) == 1
     assert "not found" in capsys.readouterr().err.lower()
+
+
+def test_main_resume_missing_cwd_falls_back(db, capsys):
+    ccpark.main(["add", "s1", "--cwd", "/tmp/ccpark-nonexistent-xyz"])
+    capsys.readouterr()
+    assert ccpark.main(["resume", "1"]) == 1
+    assert "claude -r" in capsys.readouterr().err

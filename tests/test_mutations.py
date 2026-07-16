@@ -1,10 +1,23 @@
+import os
+import shutil
+
 import pytest
 import ccpark
+
+FIXT = os.path.join(os.path.dirname(__file__), "fixtures", "sample.jsonl")
 
 
 @pytest.fixture
 def conn(tmp_path):
     return ccpark.connect(str(tmp_path / "t.db"))
+
+
+def _projects_with(tmp_path, session_id):
+    """Copy the fixture into a fake projects dir as <session_id>.jsonl."""
+    proj = tmp_path / "projects" / "-home-me-git-regional-api-gateway"
+    proj.mkdir(parents=True)
+    shutil.copy(FIXT, proj / f"{session_id}.jsonl")
+    return str(tmp_path / "projects")
 
 
 def test_add_new_row_requires_cwd(conn):
@@ -60,3 +73,20 @@ def test_mark_done_and_remove(conn):
     assert ccpark.mark_done(conn, 1)["status"] == "done"
     assert ccpark.remove(conn, 1) is True
     assert ccpark.remove(conn, 1) is False
+
+
+def test_add_reparks_done_session_back_to_waiting(conn):
+    ccpark.add_session(conn, "s1", cwd="/tmp/proj", auto=False)
+    ccpark.mark_done(conn, 1)
+    row = ccpark.add_session(conn, "s1", note="back", auto=False)
+    assert row["status"] == "waiting"
+    assert row["note"] == "back"
+
+
+def test_add_auto_true_refreshes_metadata(tmp_path):
+    conn = ccpark.connect(str(tmp_path / "t.db"))
+    pdir = _projects_with(tmp_path, "sess-1")
+    row = ccpark.add_session(conn, "sess-1", projects_dir=pdir)
+    assert row["title"] == "pool-sizing-investigation"
+    assert row["cwd"] == "/home/me/git/regional-api-gateway"
+    assert row["project"] == "regional-api-gateway"
