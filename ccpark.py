@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sqlite3
+import subprocess
 import sys
 
 DB_ENV = "CCPARK_DB"
@@ -82,8 +83,8 @@ def extract_metadata(session_id, projects_dir=PROJECTS_DIR):
                 continue
             if d.get("cwd"):
                 cwd = d["cwd"]
-            if d.get("gitBranch"):
-                git_branch = d["gitBranch"]
+            if d.get("gitBranch") and d["gitBranch"] != "HEAD":
+                git_branch = d["gitBranch"]  # "HEAD" is the detached sentinel
             t = d.get("type")
             if t == "ai-title" and d.get("aiTitle"):
                 ai_title = d["aiTitle"]
@@ -119,6 +120,23 @@ def detect_current_session(projects_dir=PROJECTS_DIR):
     return os.path.splitext(os.path.basename(latest))[0]
 
 
+def current_git_branch(cwd):
+    """Return the checked-out branch of the repo at cwd, or None.
+
+    Uses `git branch --show-current`, which prints an empty string on a
+    detached HEAD, so a detached checkout yields None rather than the useless
+    literal "HEAD" that transcripts record.
+    """
+    try:
+        out = subprocess.run(["git", "-C", cwd, "branch", "--show-current"],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout.strip() or None
+
+
 _UNSET = object()
 
 
@@ -145,6 +163,12 @@ def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
         _validate_date(check_back)
     md = extract_metadata(session_id, projects_dir) if auto else {}
     resolved_cwd = cwd or md.get("cwd")
+    if auto and resolved_cwd:
+        # The transcript's gitBranch is often the "HEAD" sentinel; the repo's
+        # live branch is the accurate, resume-relevant value.
+        live_branch = current_git_branch(resolved_cwd)
+        if live_branch:
+            md["git_branch"] = live_branch
     tags_val = ",".join(tags) if tags else None
     now = now_iso()
     existing = conn.execute("SELECT * FROM sessions WHERE session_id=?",

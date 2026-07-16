@@ -90,3 +90,19 @@ def test_add_auto_true_refreshes_metadata(tmp_path):
     assert row["title"] == "pool-sizing-investigation"
     assert row["cwd"] == "/home/me/git/regional-api-gateway"
     assert row["project"] == "regional-api-gateway"
+
+
+def test_add_session_prefers_live_git_branch_over_head(tmp_path):
+    import subprocess
+    # the session's cwd is a real repo on branch "mainline"...
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "mainline", str(repo)], check=True)
+    # ...but the transcript only ever recorded the detached-HEAD sentinel
+    proj = tmp_path / "projects" / "-repo"
+    proj.mkdir(parents=True)
+    (proj / "sess.jsonl").write_text(
+        '{"cwd":"%s","gitBranch":"HEAD"}\n' % repo)
+    conn = ccpark.connect(str(tmp_path / "t.db"))
+    row = ccpark.add_session(conn, "sess", projects_dir=str(tmp_path / "projects"))
+    assert row["git_branch"] == "mainline"  # live branch wins, not "HEAD"

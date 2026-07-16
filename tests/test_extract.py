@@ -45,3 +45,35 @@ def test_detect_current_session_picks_newest(tmp_path):
     os.utime(proj / "old.jsonl", (1000, 1000))
     os.utime(newer, (2000, 2000))
     assert ccpark.detect_current_session(str(tmp_path / "projects")) == "new"
+
+
+def _write_transcript(tmp_path, lines):
+    proj = tmp_path / "projects" / "-x"
+    proj.mkdir(parents=True)
+    (proj / "s.jsonl").write_text("".join(l + "\n" for l in lines))
+    return str(tmp_path / "projects")
+
+
+def test_extract_metadata_skips_head_sentinel(tmp_path):
+    # "HEAD" is git's detached-HEAD sentinel, not a real branch name — a later
+    # HEAD must not overwrite a real branch captured earlier.
+    pdir = _write_transcript(tmp_path, [
+        '{"cwd":"/x","gitBranch":"real-branch"}',
+        '{"cwd":"/x","gitBranch":"HEAD"}',
+    ])
+    assert ccpark.extract_metadata("s", pdir).get("git_branch") == "real-branch"
+
+
+def test_extract_metadata_head_only_yields_no_branch(tmp_path):
+    pdir = _write_transcript(tmp_path, ['{"cwd":"/x","gitBranch":"HEAD"}'])
+    assert "git_branch" not in ccpark.extract_metadata("s", pdir)
+
+
+def test_current_git_branch(tmp_path):
+    import subprocess
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "trunk", str(repo)], check=True)
+    assert ccpark.current_git_branch(str(repo)) == "trunk"
+    # a non-repo directory yields None, not a crash
+    assert ccpark.current_git_branch(str(tmp_path)) is None
