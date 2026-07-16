@@ -117,3 +117,118 @@ def detect_current_session(projects_dir=PROJECTS_DIR):
         return None
     latest = max(files, key=os.path.getmtime)
     return os.path.splitext(os.path.basename(latest))[0]
+
+
+_UNSET = object()
+
+
+def _validate_date(s):
+    datetime.date.fromisoformat(s)  # raises ValueError on bad format
+
+
+def resolve_ref(conn, ref):
+    ref = str(ref)
+    if ref.isdigit():
+        return conn.execute("SELECT * FROM sessions WHERE id=?", (int(ref),)).fetchone()
+    row = conn.execute("SELECT * FROM sessions WHERE session_id=?", (ref,)).fetchone()
+    if row:
+        return row
+    rows = conn.execute("SELECT * FROM sessions WHERE session_id LIKE ?",
+                        (ref + "%",)).fetchall()
+    return rows[0] if len(rows) == 1 else None
+
+
+def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
+                status=None, check_back=None, tags=None,
+                projects_dir=PROJECTS_DIR, auto=True):
+    if check_back is not None:
+        _validate_date(check_back)
+    md = extract_metadata(session_id, projects_dir) if auto else {}
+    resolved_cwd = cwd or md.get("cwd")
+    tags_val = ",".join(tags) if tags else None
+    now = now_iso()
+    existing = conn.execute("SELECT * FROM sessions WHERE session_id=?",
+                            (session_id,)).fetchone()
+    if existing is None:
+        if not resolved_cwd:
+            raise ValueError("cwd is required (no transcript found); pass cwd")
+        conn.execute(
+            """INSERT INTO sessions
+               (session_id, cwd, project, title, last_prompt, git_branch,
+                pr_number, pr_url, note, recap, status, check_back, tags,
+                created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (session_id, resolved_cwd, md.get("project"), md.get("title"),
+             md.get("last_prompt"), md.get("git_branch"), md.get("pr_number"),
+             md.get("pr_url"), note, recap, status or "waiting", check_back,
+             tags_val, now, now))
+    else:
+        sets, vals = [], []
+
+        def set_if(col, val):
+            if val is not None:
+                sets.append(f"{col}=?")
+                vals.append(val)
+
+        if resolved_cwd:
+            set_if("cwd", resolved_cwd)
+        set_if("project", md.get("project"))
+        set_if("title", md.get("title"))
+        set_if("last_prompt", md.get("last_prompt"))
+        set_if("git_branch", md.get("git_branch"))
+        set_if("pr_number", md.get("pr_number"))
+        set_if("pr_url", md.get("pr_url"))
+        set_if("note", note)
+        set_if("recap", recap)
+        set_if("status", status)
+        set_if("check_back", check_back)
+        set_if("tags", tags_val)
+        sets.append("updated_at=?")
+        vals.append(now)
+        vals.append(session_id)
+        conn.execute(f"UPDATE sessions SET {', '.join(sets)} WHERE session_id=?", vals)
+    conn.commit()
+    return conn.execute("SELECT * FROM sessions WHERE session_id=?",
+                        (session_id,)).fetchone()
+
+
+def edit_session(conn, ref, *, note=_UNSET, status=_UNSET, check_back=_UNSET,
+                 tags=_UNSET, recap=_UNSET):
+    row = resolve_ref(conn, ref)
+    if row is None:
+        raise KeyError(ref)
+    if check_back is not _UNSET and check_back is not None:
+        _validate_date(check_back)
+    sets, vals = [], []
+
+    def upd(col, val, transform=lambda x: x):
+        if val is not _UNSET:
+            sets.append(f"{col}=?")
+            vals.append(transform(val))
+
+    upd("note", note)
+    upd("recap", recap)
+    upd("status", status)
+    upd("check_back", check_back)
+    upd("tags", tags, lambda t: ",".join(t) if t else None)
+    if not sets:
+        return row
+    sets.append("updated_at=?")
+    vals.append(now_iso())
+    vals.append(row["id"])
+    conn.execute(f"UPDATE sessions SET {', '.join(sets)} WHERE id=?", vals)
+    conn.commit()
+    return resolve_ref(conn, row["id"])
+
+
+def mark_done(conn, ref):
+    return edit_session(conn, ref, status="done")
+
+
+def remove(conn, ref):
+    row = resolve_ref(conn, ref)
+    if row is None:
+        return False
+    conn.execute("DELETE FROM sessions WHERE id=?", (row["id"],))
+    conn.commit()
+    return True
