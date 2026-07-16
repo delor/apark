@@ -285,3 +285,221 @@ def find_sessions(conn, query):
     like = f"%{query.lower()}%"
     rows = conn.execute(f"SELECT * FROM sessions WHERE {where}", [like] * len(cols)).fetchall()
     return _ordered(rows, datetime.date.today())
+
+
+# ---------------------------------------------------------------- formatting
+
+def _age(updated_at, today):
+    try:
+        d = datetime.date.fromisoformat(updated_at[:10])
+    except ValueError:
+        return ""
+    days = (today - d).days
+    return "today" if days == 0 else f"{days}d ago"
+
+
+def format_row(row, today):
+    flag = compute_flag(row["check_back"], today)
+    note = (row["note"] or "").replace("\n", " ")
+    if len(note) > 40:
+        note = note[:37] + "..."
+    when = row["check_back"] or _age(row["updated_at"], today)
+    project = (row["project"] or "")[:20]
+    return f"{flag:<7} #{row['id']:<4} {project:<20} {note:<40} {row['status']:<8} {when}"
+
+
+def resume_command(row):
+    return f"cd {shlex.quote(row['cwd'])} && claude -r {row['session_id']}"
+
+
+def _print_rows(rows, today):
+    if not rows:
+        print("(none)")
+        return
+    for r in rows:
+        print(format_row(r, today))
+
+
+# ---------------------------------------------------------------- handlers
+
+def _read_recap(value):
+    if value == "-":
+        return sys.stdin.read().strip()
+    return value
+
+
+def cmd_add(args, conn):
+    session_id = args.session_id or detect_current_session()
+    if not session_id:
+        print("No session id given and no current session found.", file=sys.stderr)
+        return 1
+    recap = _read_recap(args.recap) if args.recap is not None else None
+    if args.session_id is None:
+        md = extract_metadata(session_id)
+        print(f'Using most recent session: "{md.get("title", session_id)}"'
+              f' ({session_id}) in {md.get("cwd", "?")}')
+    try:
+        row = add_session(conn, session_id, cwd=args.cwd, note=args.note,
+                          recap=recap, status=args.status,
+                          check_back=args.check_back, tags=args.tag)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"Parked #{row['id']} {row['project'] or row['session_id']}"
+          f" ({row['status']}).")
+    return 0
+
+
+def cmd_list(args, conn):
+    today = datetime.date.today()
+    rows = list_sessions(conn, status=args.status, all=args.all,
+                         repo=args.repo, due=args.due, today=today)
+    _print_rows(rows, today)
+    return 0
+
+
+def cmd_find(args, conn):
+    _print_rows(find_sessions(conn, args.query), datetime.date.today())
+    return 0
+
+
+def cmd_show(args, conn):
+    row = resolve_ref(conn, args.ref)
+    if row is None:
+        print(f"error: session {args.ref} not found", file=sys.stderr)
+        return 1
+    for k in row.keys():
+        print(f"{k:>12}: {row[k]}")
+    print(f"{'resume':>12}: {resume_command(row)}")
+    return 0
+
+
+def cmd_resume(args, conn):
+    row = resolve_ref(conn, args.ref)
+    if row is None:
+        print(f"error: session {args.ref} not found", file=sys.stderr)
+        return 1
+    cmd = resume_command(row)
+    if args.print:
+        print(cmd)
+        return 0
+    if not os.path.isdir(row["cwd"]):
+        print(f"cwd missing; run manually:\n{cmd}", file=sys.stderr)
+        return 1
+    os.chdir(row["cwd"])
+    try:
+        os.execvp("claude", ["claude", "-r", row["session_id"]])
+    except FileNotFoundError:
+        print(f"claude not found; run manually:\n{cmd}", file=sys.stderr)
+        return 1
+
+
+def cmd_done(args, conn):
+    if resolve_ref(conn, args.ref) is None:
+        print(f"error: session {args.ref} not found", file=sys.stderr)
+        return 1
+    mark_done(conn, args.ref)
+    print(f"Marked #{args.ref} done.")
+    return 0
+
+
+def cmd_rm(args, conn):
+    if remove(conn, args.ref):
+        print(f"Removed {args.ref}.")
+        return 0
+    print(f"error: session {args.ref} not found", file=sys.stderr)
+    return 1
+
+
+def cmd_edit(args, conn):
+    kwargs = {}
+    if args.note is not None:
+        kwargs["note"] = args.note
+    if args.status is not None:
+        kwargs["status"] = args.status
+    if args.check_back is not None:
+        kwargs["check_back"] = args.check_back
+    if args.tag is not None:
+        kwargs["tags"] = args.tag
+    if args.recap is not None:
+        kwargs["recap"] = _read_recap(args.recap)
+    try:
+        row = edit_session(conn, args.ref, **kwargs)
+    except KeyError:
+        print(f"error: session {args.ref} not found", file=sys.stderr)
+        return 1
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"Updated #{row['id']}.")
+    return 0
+
+
+# ---------------------------------------------------------------- parser
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="ccpark",
+                                description="Park Claude Code sessions and resume them later.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("add", help="park (or re-park) a session")
+    a.add_argument("session_id", nargs="?")
+    a.add_argument("--cwd")
+    a.add_argument("--note")
+    a.add_argument("--status", choices=["waiting", "active", "done"])
+    a.add_argument("--check-back", dest="check_back", metavar="YYYY-MM-DD")
+    a.add_argument("--recap", help="text, or '-' to read stdin")
+    a.add_argument("--tag", action="append")
+    a.set_defaults(func=cmd_add)
+
+    ls = sub.add_parser("list", help="list parked sessions")
+    ls.add_argument("--all", action="store_true")
+    ls.add_argument("--status", default="waiting", choices=["waiting", "active", "done"])
+    ls.add_argument("--repo")
+    ls.add_argument("--due", action="store_true")
+    ls.set_defaults(func=cmd_list)
+
+    f = sub.add_parser("find", help="search parked sessions")
+    f.add_argument("query")
+    f.set_defaults(func=cmd_find)
+
+    sh = sub.add_parser("show", help="show one session in full")
+    sh.add_argument("ref")
+    sh.set_defaults(func=cmd_show)
+
+    r = sub.add_parser("resume", help="resume a session (cd + claude -r)")
+    r.add_argument("ref")
+    r.add_argument("--print", action="store_true")
+    r.set_defaults(func=cmd_resume)
+
+    d = sub.add_parser("done", help="mark a session done")
+    d.add_argument("ref")
+    d.set_defaults(func=cmd_done)
+
+    rm = sub.add_parser("rm", help="delete a session")
+    rm.add_argument("ref")
+    rm.set_defaults(func=cmd_rm)
+
+    e = sub.add_parser("edit", help="edit a parked session")
+    e.add_argument("ref")
+    e.add_argument("--note")
+    e.add_argument("--status", choices=["waiting", "active", "done"])
+    e.add_argument("--check-back", dest="check_back", metavar="YYYY-MM-DD")
+    e.add_argument("--recap")
+    e.add_argument("--tag", action="append")
+    e.set_defaults(func=cmd_edit)
+
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    conn = connect()
+    try:
+        return args.func(args, conn)
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
