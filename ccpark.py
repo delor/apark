@@ -57,3 +57,63 @@ def connect(path=None):
 
 def now_iso():
     return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def find_transcript(session_id, projects_dir=PROJECTS_DIR):
+    matches = glob.glob(os.path.join(projects_dir, "*", f"{session_id}.jsonl"))
+    return matches[0] if matches else None
+
+
+def extract_metadata(session_id, projects_dir=PROJECTS_DIR):
+    md = {"session_id": session_id}
+    path = find_transcript(session_id, projects_dir)
+    if not path:
+        return md
+    cwd = git_branch = ai_title = custom_title = last_prompt = None
+    pr_number = pr_url = None
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if d.get("cwd"):
+                cwd = d["cwd"]
+            if d.get("gitBranch"):
+                git_branch = d["gitBranch"]
+            t = d.get("type")
+            if t == "ai-title" and d.get("aiTitle"):
+                ai_title = d["aiTitle"]
+            elif t == "custom-title" and d.get("customTitle"):
+                custom_title = d["customTitle"]
+            elif t == "last-prompt" and d.get("lastPrompt"):
+                last_prompt = d["lastPrompt"]
+            elif t == "pr-link":
+                pr_number = d.get("prNumber", pr_number)
+                pr_url = d.get("prUrl", pr_url)
+    if cwd:
+        md["cwd"] = cwd
+        md["project"] = os.path.basename(cwd.rstrip("/"))
+    if git_branch:
+        md["git_branch"] = git_branch
+    title = custom_title or ai_title
+    if title:
+        md["title"] = title
+    if last_prompt:
+        md["last_prompt"] = last_prompt
+    if pr_number is not None:
+        md["pr_number"] = pr_number
+    if pr_url:
+        md["pr_url"] = pr_url
+    return md
+
+
+def detect_current_session(projects_dir=PROJECTS_DIR):
+    files = glob.glob(os.path.join(projects_dir, "*", "*.jsonl"))
+    if not files:
+        return None
+    latest = max(files, key=os.path.getmtime)
+    return os.path.splitext(os.path.basename(latest))[0]
