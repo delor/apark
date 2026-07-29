@@ -14,12 +14,13 @@ DB_ENV = "APARK_DB"
 DEFAULT_DB = "~/.apark/apark.db"
 LEGACY_DB = "~/.ccpark/ccpark.db"
 PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id   TEXT    NOT NULL UNIQUE,
+    harness      TEXT    NOT NULL DEFAULT 'claude',
     cwd          TEXT    NOT NULL,
     project      TEXT,
     title        TEXT,
@@ -66,7 +67,21 @@ def connect(path=None):
     conn = sqlite3.connect(path, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    # Migration logic: upgrade from v1 to v2 if needed
+    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    if ver < 2:
+        have = [r[1] for r in conn.execute("PRAGMA table_info(sessions)")]
+        conn.execute("BEGIN")
+        try:
+            if "harness" not in have:
+                conn.execute("ALTER TABLE sessions ADD COLUMN harness TEXT NOT NULL DEFAULT 'claude'")
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.execute("COMMIT")
+        except sqlite3.Error:
+            conn.execute("ROLLBACK")
+            raise
+
     return conn
 
 
@@ -171,7 +186,7 @@ def resolve_ref(conn, ref):
 
 
 def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
-                status=None, check_back=None, tags=None,
+                status=None, check_back=None, tags=None, harness=None,
                 projects_dir=PROJECTS_DIR, auto=True):
     if check_back is not None:
         _validate_date(check_back)
@@ -192,11 +207,11 @@ def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
             raise ValueError("cwd is required (no transcript found); pass cwd")
         conn.execute(
             """INSERT INTO sessions
-               (session_id, cwd, project, title, last_prompt, git_branch,
+               (session_id, harness, cwd, project, title, last_prompt, git_branch,
                 pr_number, pr_url, note, recap, status, check_back, tags,
                 created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (session_id, resolved_cwd, md.get("project"), md.get("title"),
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (session_id, harness or "claude", resolved_cwd, md.get("project"), md.get("title"),
              md.get("last_prompt"), md.get("git_branch"), md.get("pr_number"),
              md.get("pr_url"), note, recap, status or "waiting", check_back,
              tags_val, now, now))
@@ -224,6 +239,7 @@ def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
         set_if("status", effective_status)
         set_if("check_back", check_back)
         set_if("tags", tags_val)
+        set_if("harness", harness)
         sets.append("updated_at=?")
         vals.append(now)
         vals.append(session_id)
