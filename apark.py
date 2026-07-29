@@ -112,12 +112,25 @@ class Harness:
     def resume_argv(self, row):
         raise NotImplementedError
 
+    def current_mtime(self):
+        """Newest mtime (float epoch seconds) in this harness's store, or
+        None if unknown/empty. Used by detect_current_any() to rank the most
+        recently active session across all registered harnesses. Optional:
+        the default returns None, which detect_current_any() treats as the
+        least-recent (only chosen if no other harness has a candidate)."""
+        return None
+
 
 class ClaudeHarness(Harness):
     def _transcript_path(self, session_id, store_root=None):
         root = os.path.expanduser(store_root if store_root is not None else self.store_root)
         matches = glob.glob(os.path.join(root, "*", f"{session_id}.jsonl"))
         return matches[0] if matches else None
+
+    def _latest_file(self, store_root=None):
+        root = os.path.expanduser(store_root if store_root is not None else self.store_root)
+        files = glob.glob(os.path.join(root, "*", "*.jsonl"))
+        return max(files, key=os.path.getmtime) if files else None
 
     def find_session(self, session_id, store_root=None):
         return self._transcript_path(session_id, store_root) is not None
@@ -169,12 +182,12 @@ class ClaudeHarness(Harness):
         return md
 
     def detect_current(self, store_root=None):
-        root = os.path.expanduser(store_root if store_root is not None else self.store_root)
-        files = glob.glob(os.path.join(root, "*", "*.jsonl"))
-        if not files:
-            return None
-        latest = max(files, key=os.path.getmtime)
-        return os.path.splitext(os.path.basename(latest))[0]
+        latest = self._latest_file(store_root)
+        return os.path.splitext(os.path.basename(latest))[0] if latest else None
+
+    def current_mtime(self, store_root=None):
+        latest = self._latest_file(store_root)
+        return os.path.getmtime(latest) if latest else None
 
     def resume_argv(self, row):
         return ["claude", "-r", row["session_id"]]
@@ -195,6 +208,52 @@ def extract_metadata(session_id, projects_dir=None):
 
 def detect_current_session(projects_dir=None):
     return HARNESSES["claude"].detect_current(projects_dir)
+
+
+def _matching_harnesses(session_id):
+    return [name for name, h in HARNESSES.items() if h.find_session(session_id)]
+
+
+def infer_harness(session_id):
+    """Return the single registered harness whose store contains session_id.
+
+    Raises ValueError listing every searched store when nothing matches, or
+    listing the matching harness names when more than one does; either way
+    the message points the caller at --harness to disambiguate.
+    """
+    matches = _matching_harnesses(session_id)
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        stores = ", ".join(f"{name} ({h.store_root})" for name, h in HARNESSES.items())
+        raise ValueError(
+            f"session {session_id!r} not found in any harness store "
+            f"(searched: {stores}); use --harness")
+    raise ValueError(
+        f"session {session_id!r} matches multiple harnesses "
+        f"({', '.join(matches)}); use --harness")
+
+
+def detect_current_any():
+    """Return (harness_name, session_id) for the most recently active current
+    session across all registered harnesses, or (None, None) if none has one.
+
+    Ranked by each harness's current_mtime(); a harness that doesn't report a
+    mtime (returns None) is treated as least-recent, so it's only chosen when
+    no other harness has a candidate. Ties keep the earlier-registered
+    harness.
+    """
+    best_name = best_sid = None
+    best_rank = float("-inf")
+    for name, h in HARNESSES.items():
+        sid = h.detect_current()
+        if sid is None:
+            continue
+        mtime = h.current_mtime()
+        rank = mtime if mtime is not None else float("-inf")
+        if best_sid is None or rank > best_rank:
+            best_name, best_sid, best_rank = name, sid, rank
+    return best_name, best_sid
 
 
 def current_git_branch(cwd):
@@ -238,7 +297,15 @@ def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
                 projects_dir=None, auto=True):
     if check_back is not None:
         _validate_date(check_back)
-    md = extract_metadata(session_id, projects_dir) if auto else {}
+    extract_harness = harness or "claude"
+    if auto:
+        h = HARNESSES[extract_harness]
+        if projects_dir is not None and extract_harness == "claude":
+            md = h.extract_metadata(session_id, projects_dir)
+        else:
+            md = h.extract_metadata(session_id)
+    else:
+        md = {}
     resolved_cwd = cwd or md.get("cwd")
     if auto and resolved_cwd:
         # The transcript's gitBranch is often the "HEAD" sentinel; the repo's
@@ -259,7 +326,7 @@ def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
                 pr_number, pr_url, note, recap, status, check_back, tags,
                 created_at, updated_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (session_id, harness or "claude", resolved_cwd, md.get("project"), md.get("title"),
+            (session_id, extract_harness, resolved_cwd, md.get("project"), md.get("title"),
              md.get("last_prompt"), md.get("git_branch"), md.get("pr_number"),
              md.get("pr_url"), note, recap, status or "waiting", check_back,
              tags_val, now, now))
@@ -366,7 +433,8 @@ def _ordered(rows, today):
     return rows
 
 
-def list_sessions(conn, *, status="waiting", all=False, repo=None, due=False, today=None):
+def list_sessions(conn, *, status="waiting", all=False, repo=None, due=False,
+                  harness=None, today=None):
     today = today or datetime.date.today()
     clauses, params = [], []
     if not all:
@@ -375,6 +443,9 @@ def list_sessions(conn, *, status="waiting", all=False, repo=None, due=False, to
     if repo:
         clauses.append("LOWER(project) LIKE ?")
         params.append(f"%{repo.lower()}%")
+    if harness:
+        clauses.append("harness=?")
+        params.append(harness)
     q = "SELECT * FROM sessions"
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
@@ -384,11 +455,16 @@ def list_sessions(conn, *, status="waiting", all=False, repo=None, due=False, to
     return _ordered(rows, today)
 
 
-def find_sessions(conn, query):
+def find_sessions(conn, query, *, harness=None):
     cols = ["title", "note", "recap", "last_prompt", "project", "tags"]
     where = " OR ".join(f"LOWER(COALESCE({c},'')) LIKE ?" for c in cols)
     like = f"%{query.lower()}%"
-    rows = conn.execute(f"SELECT * FROM sessions WHERE {where}", [like] * len(cols)).fetchall()
+    q = f"SELECT * FROM sessions WHERE ({where})"
+    params = [like] * len(cols)
+    if harness:
+        q += " AND harness=?"
+        params.append(harness)
+    rows = conn.execute(q, params).fetchall()
     return _ordered(rows, datetime.date.today())
 
 
@@ -409,8 +485,10 @@ def format_row(row, today):
     if len(note) > 40:
         note = note[:37] + "..."
     when = row["check_back"] or _age(row["updated_at"], today)
-    project = (row["project"] or "")[:20]
-    return f"{flag:<7} #{row['id']:<4} {project:<20} {note:<40} {row['status']:<8} {when}"
+    h = HARNESSES.get(row["harness"])
+    short = h.short if h else (row["harness"] or "")
+    cell = f"{short} {row['project'] or ''}".strip()[:20]
+    return f"{flag:<7} #{row['id']:<4} {cell:<20} {note:<40} {row['status']:<8} {when}"
 
 
 def resume_command(row):
@@ -435,19 +513,35 @@ def _read_recap(value):
 
 
 def cmd_add(args, conn):
-    session_id = args.session_id or detect_current_session()
-    if not session_id:
-        print("No session id given and no current session found.", file=sys.stderr)
-        return 1
-    recap = _read_recap(args.recap) if args.recap is not None else None
+    forced = args.harness
     if args.session_id is None:
-        md = extract_metadata(session_id)
+        if forced:
+            harness_name = forced
+            session_id = HARNESSES[forced].detect_current()
+        else:
+            harness_name, session_id = detect_current_any()
+        if not session_id:
+            print("No session id given and no current session found.", file=sys.stderr)
+            return 1
+        md = HARNESSES[harness_name].extract_metadata(session_id)
         print(f'Using most recent session: "{md.get("title", session_id)}"'
-              f' ({session_id}) in {md.get("cwd", "?")}')
+              f' ({session_id}) in {md.get("cwd", "?")} [{harness_name}]')
+    else:
+        session_id = args.session_id
+        if forced:
+            harness_name = forced
+        else:
+            try:
+                harness_name = infer_harness(session_id)
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+    recap = _read_recap(args.recap) if args.recap is not None else None
     try:
         row = add_session(conn, session_id, cwd=args.cwd, note=args.note,
                           recap=recap, status=args.status,
-                          check_back=args.check_back, tags=args.tag)
+                          check_back=args.check_back, tags=args.tag,
+                          harness=harness_name)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -459,13 +553,14 @@ def cmd_add(args, conn):
 def cmd_list(args, conn):
     today = datetime.date.today()
     rows = list_sessions(conn, status=args.status, all=args.all,
-                         repo=args.repo, due=args.due, today=today)
+                         repo=args.repo, due=args.due, harness=args.harness,
+                         today=today)
     _print_rows(rows, today)
     return 0
 
 
 def cmd_find(args, conn):
-    _print_rows(find_sessions(conn, args.query), datetime.date.today())
+    _print_rows(find_sessions(conn, args.query, harness=args.harness), datetime.date.today())
     return 0
 
 
@@ -497,7 +592,7 @@ def cmd_resume(args, conn):
     try:
         os.execvp(argv[0], argv)
     except FileNotFoundError:
-        print(f"claude not found; run manually:\n{cmd}", file=sys.stderr)
+        print(f"{argv[0]} not found; run manually:\n{cmd}", file=sys.stderr)
         return 1
 
 
@@ -562,6 +657,7 @@ def build_parser():
     a.add_argument("--check-back", dest="check_back", metavar="YYYY-MM-DD")
     a.add_argument("--recap", help="text, or '-' to read stdin")
     a.add_argument("--tag", action="append")
+    a.add_argument("--harness", choices=list(HARNESSES.keys()))
     a.set_defaults(func=cmd_add)
 
     ls = sub.add_parser("list", help="list parked sessions")
@@ -569,10 +665,12 @@ def build_parser():
     ls.add_argument("--status", default="waiting", choices=["waiting", "active", "done"])
     ls.add_argument("--repo")
     ls.add_argument("--due", action="store_true")
+    ls.add_argument("--harness", choices=list(HARNESSES.keys()))
     ls.set_defaults(func=cmd_list)
 
     f = sub.add_parser("find", help="search parked sessions")
     f.add_argument("query")
+    f.add_argument("--harness", choices=list(HARNESSES.keys()))
     f.set_defaults(func=cmd_find)
 
     sh = sub.add_parser("show", help="show one session in full")

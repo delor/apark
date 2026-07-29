@@ -24,7 +24,8 @@ def test_age():
 
 
 def test_main_add_then_list(db, capsys):
-    assert apark.main(["add", "s1", "--cwd", "/tmp/proj", "--note", "waiting PR"]) == 0
+    assert apark.main(["add", "s1", "--cwd", "/tmp/proj", "--note", "waiting PR",
+                       "--harness", "claude"]) == 0
     capsys.readouterr()
     assert apark.main(["list"]) == 0
     out = capsys.readouterr().out
@@ -33,20 +34,20 @@ def test_main_add_then_list(db, capsys):
 
 def test_main_add_reads_recap_from_stdin(db, capsys, monkeypatch):
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO("line1\nline2\n"))
-    apark.main(["add", "s1", "--cwd", "/tmp", "--recap", "-"])
+    apark.main(["add", "s1", "--cwd", "/tmp", "--recap", "-", "--harness", "claude"])
     conn = apark.connect(db)
     assert apark.resolve_ref(conn, "s1")["recap"] == "line1\nline2"
 
 
 def test_main_resume_print(db, capsys):
-    apark.main(["add", "s1", "--cwd", "/tmp/proj"])
+    apark.main(["add", "s1", "--cwd", "/tmp/proj", "--harness", "claude"])
     capsys.readouterr()
     assert apark.main(["resume", "1", "--print"]) == 0
     assert "claude -r s1" in capsys.readouterr().out
 
 
 def test_main_done_and_find(db, capsys):
-    apark.main(["add", "s1", "--cwd", "/tmp", "--note", "pool sizing"])
+    apark.main(["add", "s1", "--cwd", "/tmp", "--note", "pool sizing", "--harness", "claude"])
     apark.main(["done", "1"])
     capsys.readouterr()
     apark.main(["find", "pool"])
@@ -59,7 +60,7 @@ def test_main_unknown_ref_errors(db, capsys):
 
 
 def test_main_resume_missing_cwd_falls_back(db, capsys):
-    apark.main(["add", "s1", "--cwd", "/tmp/apark-nonexistent-xyz"])
+    apark.main(["add", "s1", "--cwd", "/tmp/apark-nonexistent-xyz", "--harness", "claude"])
     capsys.readouterr()
     assert apark.main(["resume", "1"]) == 1
     assert "claude -r" in capsys.readouterr().err
