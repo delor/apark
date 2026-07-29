@@ -241,9 +241,90 @@ class CodexHarness(Harness):
         return os.path.getmtime(path) if path else None
 
 
+class PiHarness(Harness):
+    """pi (github.com/earendil-works/pi-coding-agent) sessions.
+
+    Sessions live under `<store_root>/<mangled-cwd>/<timestamp>_<id>.jsonl`,
+    one JSON object per line. Unlike Claude, the basename is NOT the session
+    id (it's prefixed by a timestamp) — see tests/fixtures/pi/README.md for
+    the mangling rule and full JSONL shape this was captured from. pi never
+    persists git branch or PR info, so those keys are simply never set here;
+    apark's live current_git_branch() fallback covers the former.
+    """
+
+    def _session_path(self, session_id, store_root=None):
+        root = os.path.expanduser(store_root if store_root is not None else self.store_root)
+        matches = glob.glob(os.path.join(root, "*", f"*_{session_id}.jsonl"))
+        return matches[0] if matches else None
+
+    def _latest_file(self, store_root=None):
+        root = os.path.expanduser(store_root if store_root is not None else self.store_root)
+        files = glob.glob(os.path.join(root, "*", "*.jsonl"))
+        return max(files, key=os.path.getmtime) if files else None
+
+    def find_session(self, session_id, store_root=None):
+        return self._session_path(session_id, store_root) is not None
+
+    def extract_metadata(self, session_id, store_root=None):
+        md = {"session_id": session_id}
+        path = self._session_path(session_id, store_root)
+        if not path:
+            return md
+        cwd = title = last_prompt = None
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                t = d.get("type")
+                if t == "session" and d.get("cwd"):
+                    cwd = d["cwd"]
+                elif t == "session_info":
+                    # Only the most recent session_info line counts; an empty
+                    # name explicitly clears the title (mirrors pi's own
+                    # getSessionName()), so this overwrites unconditionally.
+                    name = d.get("name")
+                    title = name.strip() if name and name.strip() else None
+                elif t == "message":
+                    msg = d.get("message") or {}
+                    if msg.get("role") == "user":
+                        parts = [c.get("text", "") for c in msg.get("content", [])
+                                 if isinstance(c, dict) and c.get("type") == "text"]
+                        text = "\n".join(p for p in parts if p).strip()
+                        if text:
+                            last_prompt = text
+        if cwd:
+            md["cwd"] = cwd
+            md["project"] = os.path.basename(cwd.rstrip("/"))
+        if title:
+            md["title"] = title
+        if last_prompt:
+            md["last_prompt"] = last_prompt
+        return md
+
+    def detect_current(self, store_root=None):
+        latest = self._latest_file(store_root)
+        if not latest:
+            return None
+        stem = os.path.splitext(os.path.basename(latest))[0]
+        return stem.split("_", 1)[1] if "_" in stem else stem
+
+    def current_mtime(self, store_root=None):
+        latest = self._latest_file(store_root)
+        return os.path.getmtime(latest) if latest else None
+
+    def resume_argv(self, row):
+        return ["pi", "--session", row["session_id"]]
+
+
 HARNESSES = {
     "claude": ClaudeHarness(name="claude", short="cc", store_root="~/.claude/projects"),
     "codex": CodexHarness(name="codex", short="cx", store_root="~/.codex"),
+    "pi": PiHarness(name="pi", short="pi", store_root="~/.pi/agent/sessions"),
 }
 
 

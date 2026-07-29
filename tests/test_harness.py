@@ -1,4 +1,6 @@
 import datetime
+import os
+import shutil
 import sqlite3
 
 import pytest
@@ -34,7 +36,6 @@ def test_resume_command_dispatches(db):
 
 
 def test_claude_current_mtime_matches_newest_file(tmp_path, monkeypatch):
-    import os
     proj = tmp_path / "-tmp-proj"
     proj.mkdir()
     old = proj / "old.jsonl"
@@ -90,6 +91,58 @@ def test_codex_resume_argv(codex_store, db):
     conn = apark.connect(db)
     row = apark.add_session(conn, "u-1", cwd="/tmp/proj", auto=False, harness="codex")
     assert apark.HARNESSES["codex"].resume_argv(row) == ["codex", "resume", "u-1"]
+
+
+# ---------------------------------------------------------------- pi
+
+PI_NO_TITLE_ID = "019faf3b-eebb-7c91-a2eb-b11b18188541"
+PI_TITLED_ID = "019faf3d-0a88-75be-beb8-9908cef3bd1a"
+
+
+@pytest.fixture
+def pi_store(tmp_path, monkeypatch):
+    shutil.copytree("tests/fixtures/pi", tmp_path / "sessions")
+    proj = tmp_path / "sessions" / "--tmp-pi-capture--"
+    os.utime(proj / f"2026-07-29T18-56-08-379Z_{PI_NO_TITLE_ID}.jsonl", (1000, 1000))
+    os.utime(proj / f"2026-07-29T18-57-21-032Z_{PI_TITLED_ID}.jsonl", (2000, 2000))
+    monkeypatch.setattr(apark.HARNESSES["pi"], "store_root", str(tmp_path / "sessions"))
+
+
+def test_pi_find_session(pi_store):
+    h = apark.HARNESSES["pi"]
+    assert h.find_session(PI_NO_TITLE_ID)
+    assert not h.find_session("nope")
+
+
+def test_pi_metadata_without_title(pi_store):
+    md = apark.HARNESSES["pi"].extract_metadata(PI_NO_TITLE_ID)
+    assert md == {"session_id": PI_NO_TITLE_ID, "cwd": "/tmp/pi-capture",
+                  "project": "pi-capture", "last_prompt": "Reply with exactly: OK"}
+
+
+def test_pi_metadata_with_title(pi_store):
+    md = apark.HARNESSES["pi"].extract_metadata(PI_TITLED_ID)
+    assert md == {"session_id": PI_TITLED_ID, "cwd": "/tmp/pi-capture",
+                  "project": "pi-capture", "title": "capture test title",
+                  "last_prompt": "Reply with exactly: OK"}
+
+
+def test_pi_detect_current_picks_newest_mtime(pi_store):
+    h = apark.HARNESSES["pi"]
+    assert h.detect_current() == PI_TITLED_ID
+    assert h.current_mtime() == 2000
+
+
+def test_pi_current_mtime_none_when_store_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(apark.HARNESSES["pi"], "store_root", str(tmp_path / "nonexistent"))
+    assert apark.HARNESSES["pi"].current_mtime() is None
+    assert apark.HARNESSES["pi"].detect_current() is None
+
+
+def test_pi_resume_argv(pi_store, db):
+    conn = apark.connect(db)
+    row = apark.add_session(conn, PI_NO_TITLE_ID, cwd="/tmp/pi-capture", auto=False, harness="pi")
+    assert apark.HARNESSES["pi"].resume_argv(row) == ["pi", "--session", PI_NO_TITLE_ID]
 
 
 # ---------------------------------------------------------------- fakes
