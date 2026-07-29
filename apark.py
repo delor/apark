@@ -12,6 +12,7 @@ import sys
 
 DB_ENV = "APARK_DB"
 DEFAULT_DB = "~/.apark/apark.db"
+LEGACY_DB = "~/.ccpark/ccpark.db"
 PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 SCHEMA_VERSION = 1
 
@@ -45,8 +46,21 @@ def db_path():
     return os.environ.get(DB_ENV) or os.path.expanduser(DEFAULT_DB)
 
 
+def _migrate_legacy_db(new_path, legacy=None):
+    legacy = os.path.expanduser(legacy or LEGACY_DB)
+    if os.path.exists(new_path) or not os.path.exists(legacy):
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(new_path)), exist_ok=True)
+    os.replace(legacy, new_path)
+    print(f"apark: moved legacy DB {legacy} -> {new_path}", file=sys.stderr)
+
+
 def connect(path=None):
+    explicit_path = path is not None
     path = path or db_path()
+    # Only migrate legacy DB when using default path (not when APARK_DB is set or explicit path given)
+    if not explicit_path and not os.environ.get(DB_ENV):
+        _migrate_legacy_db(path)
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(path, isolation_level=None)

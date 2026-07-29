@@ -1,5 +1,27 @@
+import os
 import sqlite3
 import apark
+
+
+def test_legacy_db_moved(tmp_path, monkeypatch, capsys):
+    old = tmp_path / ".ccpark" / "ccpark.db"
+    old.parent.mkdir()
+    conn = sqlite3.connect(old)
+    conn.execute("CREATE TABLE t(x)")
+    conn.close()
+    new = tmp_path / ".apark" / "apark.db"
+    apark._migrate_legacy_db(str(new), legacy=str(old))
+    assert new.exists() and not old.exists()
+    assert "moved" in capsys.readouterr().err.lower()
+
+
+def test_legacy_db_not_moved_when_new_exists(tmp_path):
+    old = tmp_path / "old.db"
+    old.write_bytes(b"")
+    new = tmp_path / "new.db"
+    new.write_bytes(b"x")
+    apark._migrate_legacy_db(str(new), legacy=str(old))
+    assert old.exists()
 
 
 def test_connect_creates_db_and_schema(tmp_path):
