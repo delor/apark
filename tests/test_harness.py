@@ -145,6 +145,97 @@ def test_pi_resume_argv(pi_store, db):
     assert apark.HARNESSES["pi"].resume_argv(row) == ["pi", "--session", PI_NO_TITLE_ID]
 
 
+# ---------------------------------------------------------------- opencode
+
+OPENCODE_SESSION_DDL = """CREATE TABLE session (
+  id TEXT, directory TEXT, title TEXT, time_updated INTEGER, time_archived INTEGER)"""
+OPENCODE_MESSAGE_DDL = """CREATE TABLE message (
+  id TEXT, session_id TEXT, time_created INTEGER, data TEXT)"""
+OPENCODE_PART_DDL = """CREATE TABLE part (
+  id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT)"""
+
+
+@pytest.fixture
+def opencode_store(tmp_path, monkeypatch):
+    conn = sqlite3.connect(tmp_path / "opencode.db")
+    conn.execute(OPENCODE_SESSION_DDL)
+    conn.execute(OPENCODE_MESSAGE_DDL)
+    conn.execute(OPENCODE_PART_DDL)
+    conn.execute("INSERT INTO session VALUES ('ses-1','/tmp/proj','Fix bug',1000,NULL)")
+    conn.execute("INSERT INTO session VALUES ('ses-2','/tmp/proj2','Untitled',2000,NULL)")
+    conn.execute("INSERT INTO session VALUES ('ses-3','/tmp/x','Archived',3000,3500)")
+    conn.execute("INSERT INTO session VALUES ('ses-4','/tmp/y','Multi',50,NULL)")
+    conn.execute("INSERT INTO message VALUES ('msg-1','ses-1',100,'{\"role\":\"user\"}')")
+    conn.execute("INSERT INTO part VALUES ('prt-1','msg-1','ses-1',100,"
+                "'{\"type\":\"text\",\"text\":\"please fix the bug\"}')")
+    conn.execute("INSERT INTO message VALUES ('msg-2','ses-1',200,'{\"role\":\"assistant\"}')")
+    conn.execute("INSERT INTO part VALUES ('prt-2','msg-2','ses-1',200,"
+                "'{\"type\":\"text\",\"text\":\"done\"}')")
+    conn.execute("INSERT INTO message VALUES ('msg-4a','ses-4',100,'{\"role\":\"user\"}')")
+    conn.execute("INSERT INTO part VALUES ('prt-4a','msg-4a','ses-4',100,"
+                "'{\"type\":\"text\",\"text\":\"first prompt\"}')")
+    conn.execute("INSERT INTO message VALUES ('msg-4b','ses-4',200,'{\"role\":\"assistant\"}')")
+    conn.execute("INSERT INTO part VALUES ('prt-4b','msg-4b','ses-4',200,"
+                "'{\"type\":\"step-start\"}')")
+    conn.execute("INSERT INTO message VALUES ('msg-4c','ses-4',300,'{\"role\":\"user\"}')")
+    conn.execute("INSERT INTO part VALUES ('prt-4c','msg-4c','ses-4',300,"
+                "'{\"type\":\"text\",\"text\":\"second prompt\"}')")
+    conn.commit(); conn.close()
+    monkeypatch.setattr(apark.HARNESSES["opencode"], "store_root", str(tmp_path))
+
+
+def test_opencode_find_and_metadata(opencode_store):
+    h = apark.HARNESSES["opencode"]
+    assert h.find_session("ses-1") and not h.find_session("zz")
+    md = h.extract_metadata("ses-1")
+    assert md == {"cwd": "/tmp/proj", "project": "proj", "title": "Fix bug",
+                  "last_prompt": "please fix the bug"}
+
+
+def test_opencode_metadata_skips_last_prompt_when_no_messages(opencode_store):
+    # ses-2 has a title but no message/part rows at all -- the join yields
+    # nothing, so last_prompt is simply absent rather than raising.
+    md = apark.HARNESSES["opencode"].extract_metadata("ses-2")
+    assert md == {"cwd": "/tmp/proj2", "project": "proj2", "title": "Untitled"}
+
+
+def test_opencode_last_prompt_picks_latest_user_text_part(opencode_store):
+    # ses-4 has two user text prompts plus a non-text assistant part in
+    # between; the latest user text part must win, and the non-text part
+    # must be skipped rather than breaking the scan.
+    md = apark.HARNESSES["opencode"].extract_metadata("ses-4")
+    assert md["last_prompt"] == "second prompt"
+
+
+def test_opencode_detect_skips_archived(opencode_store):
+    assert apark.HARNESSES["opencode"].detect_current() == "ses-2"  # ses-3 newest but archived
+
+
+def test_opencode_resume_argv(opencode_store, db):
+    conn = apark.connect(db)
+    row = apark.add_session(conn, "ses-1", cwd="/tmp/proj", auto=False, harness="opencode")
+    assert apark.HARNESSES["opencode"].resume_argv(row) == ["opencode", "-s", "ses-1"]
+
+
+def test_opencode_current_mtime_without_wal_uses_db_mtime(opencode_store, tmp_path):
+    os.utime(tmp_path / "opencode.db", (1234, 1234))
+    assert apark.HARNESSES["opencode"].current_mtime() == 1234
+
+
+def test_opencode_current_mtime_considers_wal_file(opencode_store, tmp_path):
+    os.utime(tmp_path / "opencode.db", (1000, 1000))
+    wal = tmp_path / "opencode.db-wal"
+    wal.write_text("")
+    os.utime(wal, (5000, 5000))
+    assert apark.HARNESSES["opencode"].current_mtime() == 5000
+
+
+def test_opencode_current_mtime_none_when_store_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(apark.HARNESSES["opencode"], "store_root", str(tmp_path / "nonexistent"))
+    assert apark.HARNESSES["opencode"].current_mtime() is None
+    assert apark.HARNESSES["opencode"].detect_current() is None
+
+
 # ---------------------------------------------------------------- fakes
 
 

@@ -321,10 +321,95 @@ class PiHarness(Harness):
         return ["pi", "--session", row["session_id"]]
 
 
+class OpencodeHarness(Harness):
+    """opencode (github.com/sst/opencode) sessions.
+
+    Read-only SQLite store, same shape as CodexHarness but a fixed filename
+    (`<store_root>/opencode.db`, no version glob) — see
+    tests/fixtures/opencode/README.md for the full captured schema.
+
+    `session.directory`/`session.title` are direct columns (no join needed
+    for cwd/title). There is no flat "last prompt" column though: the text
+    lives on the `part` table, one-to-many under `message` (which itself only
+    carries a `role`, not the text) — extract_metadata joins the two and
+    parses each row's JSON `data` blob in Python rather than relying on
+    SQLite's json1 extension, so this degrades the same silent way as a
+    missing table/file if the JSON is ever malformed. No git_branch column
+    exists on session either; apark's live current_git_branch() fallback
+    covers it, same as for pi.
+    """
+
+    def _db(self):
+        path = os.path.join(os.path.expanduser(self.store_root), "opencode.db")
+        return path if os.path.exists(path) else None
+
+    def _query(self, sql, params=()):
+        path = self._db()
+        if not path: return []
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            try: return conn.execute(sql, params).fetchall()
+            finally: conn.close()
+        except sqlite3.Error:
+            return []
+
+    def find_session(self, sid):
+        return bool(self._query("SELECT 1 FROM session WHERE id=?", (sid,)))
+
+    def detect_current(self):
+        rows = self._query("SELECT id FROM session WHERE time_archived IS NULL "
+                           "ORDER BY time_updated DESC LIMIT 1")
+        return rows[0]["id"] if rows else None
+
+    def _last_user_prompt(self, sid):
+        rows = self._query(
+            "SELECT m.data AS msg_data, p.data AS part_data FROM message m "
+            "JOIN part p ON p.message_id = m.id WHERE m.session_id=? "
+            "ORDER BY m.time_created DESC, p.time_created DESC", (sid,))
+        for row in rows:
+            try:
+                msg = json.loads(row["msg_data"])
+                part = json.loads(row["part_data"])
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if msg.get("role") == "user" and part.get("type") == "text":
+                text = part.get("text")
+                if text: return text
+        return None
+
+    def extract_metadata(self, sid):
+        rows = self._query("SELECT * FROM session WHERE id=?", (sid,))
+        if not rows: return {}
+        r = rows[0]; md = {}
+        if r["directory"]:
+            md["cwd"] = r["directory"]; md["project"] = os.path.basename(r["directory"].rstrip("/"))
+        if r["title"]: md["title"] = r["title"]
+        prompt = self._last_user_prompt(sid)
+        if prompt: md["last_prompt"] = prompt
+        return md
+
+    def resume_argv(self, row):
+        return ["opencode", "-s", row["session_id"]]
+
+    def current_mtime(self):
+        path = self._db()
+        if not path: return None
+        # WAL mode: opencode.db's own mtime can lag behind the last write if
+        # that write is still only in the -wal sidecar (no checkpoint yet),
+        # so fold in the -wal file's mtime too when it exists.
+        mtime = os.path.getmtime(path)
+        wal = path + "-wal"
+        if os.path.exists(wal):
+            mtime = max(mtime, os.path.getmtime(wal))
+        return mtime
+
+
 HARNESSES = {
     "claude": ClaudeHarness(name="claude", short="cc", store_root="~/.claude/projects"),
     "codex": CodexHarness(name="codex", short="cx", store_root="~/.codex"),
     "pi": PiHarness(name="pi", short="pi", store_root="~/.pi/agent/sessions"),
+    "opencode": OpencodeHarness(name="opencode", short="oc", store_root="~/.local/share/opencode"),
 }
 
 
