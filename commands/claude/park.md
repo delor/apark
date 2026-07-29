@@ -1,13 +1,13 @@
 ---
-description: Park the current Claude Code session in ccpark (waiting on an external action)
+description: Park the current Claude Code session in apark (waiting on an external action)
 ---
 
 Park the CURRENT session so I can resume it later. Steps:
 
 1. Determine THIS session's id: it is the directory name in your scratchpad path
    — that directory name IS this session's id, so always take it from there.
-   ALWAYS pass this id explicitly to `ccpark add`. Omitting the session id and
-   letting `ccpark` auto-detect it (it picks the most-recently-written `*.jsonl`
+   ALWAYS pass this id explicitly to `apark add`. Omitting the session id and
+   letting `apark` auto-detect it (it picks the most-recently-written `*.jsonl`
    across ALL projects) is a last resort only, and only if you truly cannot
    determine the id another way — with several sessions running at once, the
    newest transcript on disk may belong to a different session than this one,
@@ -18,8 +18,8 @@ Park the CURRENT session so I can resume it later. Steps:
 3. Show me the recap draft and let me edit or approve it.
 4. On approval, park it:
 
-   printf '%s' "<final recap text>" | ccpark add <session-id> \
-     --note "$ARGUMENTS" --recap -
+   printf '%s' "<final recap text>" | apark add <session-id> \
+     --harness claude --note "$ARGUMENTS" --recap -
 
-   (Omit <session-id> to let ccpark auto-detect the current session.)
-5. Confirm with the `#id` ccpark returns.
+   (Omit <session-id> to let apark auto-detect the current session.)
+5. Confirm with the `#id` apark returns.
