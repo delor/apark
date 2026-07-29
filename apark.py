@@ -13,7 +13,6 @@ import sys
 DB_ENV = "APARK_DB"
 DEFAULT_DB = "~/.apark/apark.db"
 LEGACY_DB = "~/.ccpark/ccpark.db"
-PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 SCHEMA_VERSION = 2
 
 SCHEMA = """
@@ -89,64 +88,113 @@ def now_iso():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
-def find_transcript(session_id, projects_dir=PROJECTS_DIR):
-    matches = glob.glob(os.path.join(projects_dir, "*", f"{session_id}.jsonl"))
-    return matches[0] if matches else None
+class Harness:
+    """Base adapter for an agent harness whose sessions apark can park/resume.
+
+    `store_root` is a plain instance attribute (not a property) so tests can
+    monkeypatch it directly, e.g. `monkeypatch.setattr(harness, "store_root", ...)`.
+    """
+
+    def __init__(self, name, short, store_root):
+        self.name = name
+        self.short = short
+        self.store_root = store_root
+
+    def find_session(self, session_id):
+        raise NotImplementedError
+
+    def detect_current(self):
+        raise NotImplementedError
+
+    def extract_metadata(self, session_id):
+        raise NotImplementedError
+
+    def resume_argv(self, row):
+        raise NotImplementedError
 
 
-def extract_metadata(session_id, projects_dir=PROJECTS_DIR):
-    md = {"session_id": session_id}
-    path = find_transcript(session_id, projects_dir)
-    if not path:
+class ClaudeHarness(Harness):
+    def _transcript_path(self, session_id, store_root=None):
+        root = os.path.expanduser(store_root if store_root is not None else self.store_root)
+        matches = glob.glob(os.path.join(root, "*", f"{session_id}.jsonl"))
+        return matches[0] if matches else None
+
+    def find_session(self, session_id, store_root=None):
+        return self._transcript_path(session_id, store_root) is not None
+
+    def extract_metadata(self, session_id, store_root=None):
+        md = {"session_id": session_id}
+        path = self._transcript_path(session_id, store_root)
+        if not path:
+            return md
+        cwd = git_branch = ai_title = custom_title = last_prompt = None
+        pr_number = pr_url = None
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if d.get("cwd"):
+                    cwd = d["cwd"]
+                if d.get("gitBranch") and d["gitBranch"] != "HEAD":
+                    git_branch = d["gitBranch"]  # "HEAD" is the detached sentinel
+                t = d.get("type")
+                if t == "ai-title" and d.get("aiTitle"):
+                    ai_title = d["aiTitle"]
+                elif t == "custom-title" and d.get("customTitle"):
+                    custom_title = d["customTitle"]
+                elif t == "last-prompt" and d.get("lastPrompt"):
+                    last_prompt = d["lastPrompt"]
+                elif t == "pr-link":
+                    pr_number = d.get("prNumber", pr_number)
+                    pr_url = d.get("prUrl", pr_url)
+        if cwd:
+            md["cwd"] = cwd
+            md["project"] = os.path.basename(cwd.rstrip("/"))
+        if git_branch:
+            md["git_branch"] = git_branch
+        title = custom_title or ai_title
+        if title:
+            md["title"] = title
+        if last_prompt:
+            md["last_prompt"] = last_prompt
+        if pr_number is not None:
+            md["pr_number"] = pr_number
+        if pr_url:
+            md["pr_url"] = pr_url
         return md
-    cwd = git_branch = ai_title = custom_title = last_prompt = None
-    pr_number = pr_url = None
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                d = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if d.get("cwd"):
-                cwd = d["cwd"]
-            if d.get("gitBranch") and d["gitBranch"] != "HEAD":
-                git_branch = d["gitBranch"]  # "HEAD" is the detached sentinel
-            t = d.get("type")
-            if t == "ai-title" and d.get("aiTitle"):
-                ai_title = d["aiTitle"]
-            elif t == "custom-title" and d.get("customTitle"):
-                custom_title = d["customTitle"]
-            elif t == "last-prompt" and d.get("lastPrompt"):
-                last_prompt = d["lastPrompt"]
-            elif t == "pr-link":
-                pr_number = d.get("prNumber", pr_number)
-                pr_url = d.get("prUrl", pr_url)
-    if cwd:
-        md["cwd"] = cwd
-        md["project"] = os.path.basename(cwd.rstrip("/"))
-    if git_branch:
-        md["git_branch"] = git_branch
-    title = custom_title or ai_title
-    if title:
-        md["title"] = title
-    if last_prompt:
-        md["last_prompt"] = last_prompt
-    if pr_number is not None:
-        md["pr_number"] = pr_number
-    if pr_url:
-        md["pr_url"] = pr_url
-    return md
+
+    def detect_current(self, store_root=None):
+        root = os.path.expanduser(store_root if store_root is not None else self.store_root)
+        files = glob.glob(os.path.join(root, "*", "*.jsonl"))
+        if not files:
+            return None
+        latest = max(files, key=os.path.getmtime)
+        return os.path.splitext(os.path.basename(latest))[0]
+
+    def resume_argv(self, row):
+        return ["claude", "-r", row["session_id"]]
 
 
-def detect_current_session(projects_dir=PROJECTS_DIR):
-    files = glob.glob(os.path.join(projects_dir, "*", "*.jsonl"))
-    if not files:
-        return None
-    latest = max(files, key=os.path.getmtime)
-    return os.path.splitext(os.path.basename(latest))[0]
+HARNESSES = {
+    "claude": ClaudeHarness(name="claude", short="cc", store_root="~/.claude/projects"),
+}
+
+
+def find_transcript(session_id, projects_dir=None):
+    return HARNESSES["claude"]._transcript_path(session_id, projects_dir)
+
+
+def extract_metadata(session_id, projects_dir=None):
+    return HARNESSES["claude"].extract_metadata(session_id, projects_dir)
+
+
+def detect_current_session(projects_dir=None):
+    return HARNESSES["claude"].detect_current(projects_dir)
 
 
 def current_git_branch(cwd):
@@ -187,7 +235,7 @@ def resolve_ref(conn, ref):
 
 def add_session(conn, session_id, *, cwd=None, note=None, recap=None,
                 status=None, check_back=None, tags=None, harness=None,
-                projects_dir=PROJECTS_DIR, auto=True):
+                projects_dir=None, auto=True):
     if check_back is not None:
         _validate_date(check_back)
     md = extract_metadata(session_id, projects_dir) if auto else {}
@@ -366,7 +414,8 @@ def format_row(row, today):
 
 
 def resume_command(row):
-    return f"cd {shlex.quote(row['cwd'])} && claude -r {row['session_id']}"
+    argv = HARNESSES[row["harness"]].resume_argv(row)
+    return f"cd {shlex.quote(row['cwd'])} && " + shlex.join(argv)
 
 
 def _print_rows(rows, today):
@@ -444,8 +493,9 @@ def cmd_resume(args, conn):
         print(f"cwd missing; run manually:\n{cmd}", file=sys.stderr)
         return 1
     os.chdir(row["cwd"])
+    argv = HARNESSES[row["harness"]].resume_argv(row)
     try:
-        os.execvp("claude", ["claude", "-r", row["session_id"]])
+        os.execvp(argv[0], argv)
     except FileNotFoundError:
         print(f"claude not found; run manually:\n{cmd}", file=sys.stderr)
         return 1
