@@ -193,8 +193,57 @@ class ClaudeHarness(Harness):
         return ["claude", "-r", row["session_id"]]
 
 
+class CodexHarness(Harness):
+    def _db(self):
+        cands = glob.glob(os.path.join(os.path.expanduser(self.store_root), "state_*.sqlite"))
+        def n(p):
+            try: return int(os.path.basename(p)[len("state_"):-len(".sqlite")])
+            except ValueError: return -1
+        return max(cands, key=n) if cands else None
+
+    def _query(self, sql, params=()):
+        path = self._db()
+        if not path: return []
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            try: return conn.execute(sql, params).fetchall()
+            finally: conn.close()
+        except sqlite3.Error:
+            return []
+
+    def find_session(self, sid):
+        return bool(self._query("SELECT 1 FROM threads WHERE id=?", (sid,)))
+
+    def detect_current(self):
+        rows = self._query("SELECT id FROM threads WHERE COALESCE(archived,0)=0 "
+                           "ORDER BY COALESCE(recency_at_ms, updated_at_ms) DESC LIMIT 1")
+        return rows[0]["id"] if rows else None
+
+    def extract_metadata(self, sid):
+        rows = self._query("SELECT * FROM threads WHERE id=?", (sid,))
+        if not rows: return {}
+        r = rows[0]; md = {}
+        if r["cwd"]:
+            md["cwd"] = r["cwd"]; md["project"] = os.path.basename(r["cwd"].rstrip("/"))
+        title = r["name"] or r["title"]
+        if title: md["title"] = title
+        prompt = r["first_user_message"] or r["preview"]
+        if prompt: md["last_prompt"] = prompt
+        if r["git_branch"]: md["git_branch"] = r["git_branch"]
+        return md
+
+    def resume_argv(self, row):
+        return ["codex", "resume", row["session_id"]]
+
+    def current_mtime(self):
+        path = self._db()
+        return os.path.getmtime(path) if path else None
+
+
 HARNESSES = {
     "claude": ClaudeHarness(name="claude", short="cc", store_root="~/.claude/projects"),
+    "codex": CodexHarness(name="codex", short="cx", store_root="~/.codex"),
 }
 
 

@@ -1,4 +1,5 @@
 import datetime
+import sqlite3
 
 import pytest
 import apark
@@ -49,6 +50,46 @@ def test_claude_current_mtime_matches_newest_file(tmp_path, monkeypatch):
 def test_claude_current_mtime_none_when_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(apark.HARNESSES["claude"], "store_root", str(tmp_path))
     assert apark.HARNESSES["claude"].current_mtime() is None
+
+
+# ---------------------------------------------------------------- codex
+
+CODEX_DDL = """CREATE TABLE threads (
+  id TEXT, cwd TEXT, title TEXT, name TEXT, git_branch TEXT,
+  first_user_message TEXT, preview TEXT, updated_at_ms INTEGER,
+  recency_at_ms INTEGER, archived INTEGER DEFAULT 0)"""
+
+
+@pytest.fixture
+def codex_store(tmp_path, monkeypatch):
+    conn = sqlite3.connect(tmp_path / "state_5.sqlite")
+    conn.execute(CODEX_DDL)
+    conn.execute("INSERT INTO threads VALUES ('u-1','/tmp/proj','Fix bug',NULL,'develop',"
+                 "'please fix the bug','preview',1000,1000,0)")
+    conn.execute("INSERT INTO threads VALUES ('u-2','/tmp/proj2',NULL,'named',NULL,"
+                 "NULL,NULL,2000,2000,0)")
+    conn.execute("INSERT INTO threads VALUES ('u-3','/tmp/x',NULL,NULL,NULL,NULL,NULL,3000,3000,1)")
+    conn.commit(); conn.close()
+    monkeypatch.setattr(apark.HARNESSES["codex"], "store_root", str(tmp_path))
+
+
+def test_codex_find_and_metadata(codex_store):
+    h = apark.HARNESSES["codex"]
+    assert h.find_session("u-1") and not h.find_session("zz")
+    md = h.extract_metadata("u-1")
+    assert md == {"cwd": "/tmp/proj", "project": "proj", "title": "Fix bug",
+                  "last_prompt": "please fix the bug", "git_branch": "develop"}
+    assert h.extract_metadata("u-2")["title"] == "named"   # name wins over NULL title
+
+
+def test_codex_detect_skips_archived(codex_store):
+    assert apark.HARNESSES["codex"].detect_current() == "u-2"  # u-3 newest but archived
+
+
+def test_codex_resume_argv(codex_store, db):
+    conn = apark.connect(db)
+    row = apark.add_session(conn, "u-1", cwd="/tmp/proj", auto=False, harness="codex")
+    assert apark.HARNESSES["codex"].resume_argv(row) == ["codex", "resume", "u-1"]
 
 
 # ---------------------------------------------------------------- fakes
