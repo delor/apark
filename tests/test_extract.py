@@ -1,6 +1,6 @@
 import os
 import shutil
-import ccpark
+import apark
 
 FIXT = os.path.join(os.path.dirname(__file__), "fixtures", "sample.jsonl")
 
@@ -15,13 +15,13 @@ def _projects_with(tmp_path, session_id):
 
 def test_find_transcript(tmp_path):
     pdir = _projects_with(tmp_path, "sess-1")
-    assert ccpark.find_transcript("sess-1", pdir).endswith("sess-1.jsonl")
-    assert ccpark.find_transcript("nope", pdir) is None
+    assert apark.find_transcript("sess-1", pdir).endswith("sess-1.jsonl")
+    assert apark.find_transcript("nope", pdir) is None
 
 
 def test_extract_metadata_last_value_wins_and_title_precedence(tmp_path):
     pdir = _projects_with(tmp_path, "sess-1")
-    md = ccpark.extract_metadata("sess-1", pdir)
+    md = apark.extract_metadata("sess-1", pdir)
     assert md["cwd"] == "/home/me/git/regional-api-gateway"
     assert md["project"] == "regional-api-gateway"
     assert md["git_branch"] == "feat/x"
@@ -32,7 +32,7 @@ def test_extract_metadata_last_value_wins_and_title_precedence(tmp_path):
 
 
 def test_extract_metadata_missing_transcript_returns_minimal(tmp_path):
-    md = ccpark.extract_metadata("ghost", str(tmp_path / "projects"))
+    md = apark.extract_metadata("ghost", str(tmp_path / "projects"))
     assert md == {"session_id": "ghost"}
 
 
@@ -44,7 +44,7 @@ def test_detect_current_session_picks_newest(tmp_path):
     newer.write_text("{}\n")
     os.utime(proj / "old.jsonl", (1000, 1000))
     os.utime(newer, (2000, 2000))
-    assert ccpark.detect_current_session(str(tmp_path / "projects")) == "new"
+    assert apark.detect_current_session(str(tmp_path / "projects")) == "new"
 
 
 def _write_transcript(tmp_path, lines):
@@ -61,12 +61,12 @@ def test_extract_metadata_skips_head_sentinel(tmp_path):
         '{"cwd":"/x","gitBranch":"real-branch"}',
         '{"cwd":"/x","gitBranch":"HEAD"}',
     ])
-    assert ccpark.extract_metadata("s", pdir).get("git_branch") == "real-branch"
+    assert apark.extract_metadata("s", pdir).get("git_branch") == "real-branch"
 
 
 def test_extract_metadata_head_only_yields_no_branch(tmp_path):
     pdir = _write_transcript(tmp_path, ['{"cwd":"/x","gitBranch":"HEAD"}'])
-    assert "git_branch" not in ccpark.extract_metadata("s", pdir)
+    assert "git_branch" not in apark.extract_metadata("s", pdir)
 
 
 def test_current_git_branch(tmp_path):
@@ -74,6 +74,6 @@ def test_current_git_branch(tmp_path):
     repo = tmp_path / "r"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "trunk", str(repo)], check=True)
-    assert ccpark.current_git_branch(str(repo)) == "trunk"
+    assert apark.current_git_branch(str(repo)) == "trunk"
     # a non-repo directory yields None, not a crash
-    assert ccpark.current_git_branch(str(tmp_path)) is None
+    assert apark.current_git_branch(str(tmp_path)) is None

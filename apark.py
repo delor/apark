@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ccpark — park Claude Code sessions and resume them later."""
+"""apark — park agent sessions (claude/opencode/codex/pi) and resume them later."""
 import argparse
 import datetime
 import glob
@@ -10,8 +10,8 @@ import sqlite3
 import subprocess
 import sys
 
-DB_ENV = "CCPARK_DB"
-DEFAULT_DB = "~/.ccpark/ccpark.db"
+DB_ENV = "APARK_DB"
+DEFAULT_DB = "~/.apark/apark.db"
 PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 SCHEMA_VERSION = 1
 
@@ -470,8 +470,8 @@ def cmd_edit(args, conn):
 # ---------------------------------------------------------------- parser
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="ccpark",
-                                description="Park Claude Code sessions and resume them later.")
+    p = argparse.ArgumentParser(prog="apark",
+                                description="Park agent sessions and resume them later.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     a = sub.add_parser("add", help="park (or re-park) a session")
