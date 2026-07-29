@@ -21,5 +21,7 @@ Park the CURRENT session so I can resume it later. Steps:
    printf '%s' "<final recap text>" | apark add <session-id> \
      --harness claude --note "$ARGUMENTS" --recap -
 
-   (Omit <session-id> to let apark auto-detect the current session.)
+   (Omit <session-id> to let apark auto-detect the current session. If apark
+   reports "cwd is required (no transcript found)", re-run with
+   `--cwd <the session's working directory>`.)
 5. Confirm with the `#id` apark returns.

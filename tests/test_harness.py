@@ -6,6 +6,8 @@ import sqlite3
 import pytest
 import apark
 
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
+
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
@@ -22,7 +24,7 @@ def test_claude_registered():
 def test_claude_metadata_from_fixture(tmp_path, monkeypatch):
     proj = tmp_path / "-tmp-proj"
     proj.mkdir()
-    fixture = open("tests/fixtures/sample.jsonl").read()
+    fixture = open(os.path.join(FIXTURES, "sample.jsonl")).read()
     (proj / "abc-123.jsonl").write_text(fixture)
     monkeypatch.setattr(apark.HARNESSES["claude"], "store_root", str(tmp_path))
     md = apark.HARNESSES["claude"].extract_metadata("abc-123")
@@ -101,7 +103,7 @@ PI_TITLED_ID = "019faf3d-0a88-75be-beb8-9908cef3bd1a"
 
 @pytest.fixture
 def pi_store(tmp_path, monkeypatch):
-    shutil.copytree("tests/fixtures/pi", tmp_path / "sessions")
+    shutil.copytree(os.path.join(FIXTURES, "pi"), tmp_path / "sessions")
     proj = tmp_path / "sessions" / "--tmp-pi-capture--"
     os.utime(proj / f"2026-07-29T18-56-08-379Z_{PI_NO_TITLE_ID}.jsonl", (1000, 1000))
     os.utime(proj / f"2026-07-29T18-57-21-032Z_{PI_TITLED_ID}.jsonl", (2000, 2000))

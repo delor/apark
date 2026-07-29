@@ -24,8 +24,8 @@ mangled = "--" + cwd.strip("/").replace("/", "-") + "--"
 ```
 
 Verified against two real (independently created) directories:
-- `/tmp/pi-capture`        -> `--tmp-pi-capture--`
-- `/home/bartlomiejp`      -> `--home-bartlomiejp--`
+- `/tmp/pi-capture`   -> `--tmp-pi-capture--`
+- `/home/<user>`      -> `--home-<user>--`
 
 Note this is **wrapped** in a literal `--` on both ends, and internal path
 separators become single `-` (an existing hyphen inside a path segment, e.g.

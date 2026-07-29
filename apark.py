@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""apark — park agent sessions (claude/opencode/codex/pi) and resume them later."""
+"""apark — park agent sessions (claude/codex/pi/opencode) and resume them later."""
 import argparse
 import datetime
 import glob
@@ -892,7 +892,7 @@ def build_parser():
     sh.add_argument("ref")
     sh.set_defaults(func=cmd_show)
 
-    r = sub.add_parser("resume", help="resume a session (cd + claude -r)")
+    r = sub.add_parser("resume", help="resume a session (cd + the harness's resume command)")
     r.add_argument("ref")
     r.add_argument("--print", action="store_true")
     r.set_defaults(func=cmd_resume)

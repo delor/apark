@@ -3,34 +3,12 @@ description: Park the current pi session in apark (waiting on an external action
 ---
 
 <!--
-Install target: ~/.pi/agent/prompts/park.md. Becomes the `/park` prompt
-template inside pi. Wiring the actual install is Task 10's job — this file
-is just the source. Frontmatter must stay the literal first bytes of the
-file (pi's `parseFrontmatter` only recognizes it when content.startsWith
-("---")), so this note lives here instead of above it.
-
-Verified 2026-07-29, WITHOUT launching the interactive TUI — by reading the
-installed pi source directly (no execution needed beyond `pi --help`):
-- `pi --help` documents `--prompt-template <path>` (load one file/dir) and
-  `--no-prompt-templates, -np` (disable discovery), but not the default
-  discovery directory, so that was traced in
-  ~/.local/share/pi-node/node-v22.23.2-linux-x64/lib/node_modules/
-  @earendil-works/pi-coding-agent/dist/:
-  - config.js `getAgentDir()`: default agent dir is
-    `join(homedir(), CONFIG_DIR_NAME, "agent")` where `CONFIG_DIR_NAME`
-    defaults to `.pi` — i.e. `~/.pi/agent` (overridable via the
-    `PI_CODING_AGENT_DIR` env var).
-  - core/prompt-templates.js `loadPromptTemplates()`: the global prompts
-    dir is `join(agentDir, "prompts")` — i.e. `~/.pi/agent/prompts`, NOT
-    `~/.pi/agent/prompt-templates` as originally guessed. It's a
-    non-recursive scan for `*.md` files; `loadTemplateFromFile()` reads
-    frontmatter `description` (falls back to the first body line) and
-    `argument-hint`, and the body supports `$1`, `$ARGUMENTS`, `$@`,
-    `${N:-default}` placeholders (see `substituteArgs`).
-- Grepped the same dist tree for any env var exposing a running session's
-  own id/path to prompt templates or tool calls (e.g. `PI_SESSION_ID`) —
-  none found, confirming the agent cannot read its own session id from
-  inside a session, same as codex/opencode.
+Install target: ~/.pi/agent/prompts/park.md — default agent dir ~/.pi/agent
+(overridable via PI_CODING_AGENT_DIR), prompts loaded via a non-recursive
+scan for `*.md` files there. Frontmatter must stay the literal first bytes
+of the file (pi's `parseFrontmatter` only recognizes it when
+content.startsWith("---")); the body supports `$1`, `$ARGUMENTS`, `$@`,
+`${N:-default}` placeholders.
 -->
 
 Park the CURRENT session so I can resume it later. Steps:
@@ -57,4 +35,7 @@ Park the CURRENT session so I can resume it later. Steps:
 
        printf '%s' "<final recap text>" | apark add <session-id> \
          --harness pi --note "$ARGUMENTS" --recap -
+
+   If apark reports "cwd is required (no transcript found)" from either
+   invocation above, re-run it with `--cwd <the session's working directory>`.
 5. Confirm with the `#id` apark returns.

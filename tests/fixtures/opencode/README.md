@@ -1,9 +1,9 @@
 # opencode session-store capture findings
 
 Captured 2026-07-29 with `opencode` 1.18.9 (`~/.opencode/bin/opencode`, one
-authenticated provider — the user had just logged in). Full capture
-transcript with every command run: see
-`.superpowers/sdd/2026-07-29-multi-harness-apark/task-8-capture.md`.
+authenticated provider — the user had just logged in). This README is the
+durable, committed record of that capture (the full raw transcript of every
+command run during capture was local scratch work and isn't checked in).
 
 Command:
 ```
@@ -42,8 +42,9 @@ scenarios but were empty or a single placeholder row in this single-machine
 capture, and are **not** needed — `session.directory`/`session.title` are
 already direct columns, no join required for cwd/title.
 
-## `session` (columns the adapter reads; full table has ~29 columns total —
-see task-8-capture.md for the complete `PRAGMA table_info` dump)
+## `session` (columns the adapter reads; the full table has ~29 columns
+total — the rest are cost/token/model/permission bookkeeping the adapter
+never touches)
 
 ```
 id             TEXT PK   e.g. "ses_050be59b1ffesAv80i5I7m1tRv"

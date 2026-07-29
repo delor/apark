@@ -9,6 +9,10 @@ TODAY = datetime.date(2026, 7, 16)
 def db(tmp_path, monkeypatch):
     path = tmp_path / "t.db"
     monkeypatch.setenv("APARK_DB", str(path))
+    # add-tests below run with auto=True (the default), which would otherwise
+    # extract_metadata() against the *real* ~/.claude/projects. Point the
+    # claude harness at an empty tmp dir so no test ever globs the real HOME.
+    monkeypatch.setattr(apark.HARNESSES["claude"], "store_root", str(tmp_path / "claude-store"))
     return str(path)
 
 
