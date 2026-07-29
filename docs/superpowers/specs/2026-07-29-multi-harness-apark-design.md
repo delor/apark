@@ -42,10 +42,11 @@ A `Harness` adapter (plain class or namedtuple — no dependencies) defines:
 |---|---|
 | `name` | Registry key and DB value (`claude`, `opencode`, `codex`, `pi`) |
 | `short` | 2-char list-column form (`cc`, `oc`, `cx`, `pi`) |
-| `find_transcript(session_id)` | Absolute path of the session's transcript/store entry, or None |
+| `find_session(session_id) -> bool` | Whether this harness's store contains the session id — used by `add`'s cross-harness inference (unique/ambiguous/none). Replaces the path-centric `find_transcript(session_id)` from the original design: a SQLite-backed store (codex, opencode) has no single "transcript path" to hand back, only a yes/no existence check. |
 | `detect_current()` | Newest session id in this harness's store, or None |
-| `extract_metadata(path)` | Dict of `cwd`, `project`, `title`, `last_prompt`, `git_branch` (whatever the format provides; missing keys omitted) |
+| `extract_metadata(session_id)` | Dict of `cwd`, `project`, `title`, `last_prompt`, `git_branch` (whatever the format provides; missing keys omitted). Takes the session id, not a path — each adapter resolves the id to its own store location (glob for JSONL harnesses, `SELECT ... WHERE id=?` for SQLite ones) internally. |
 | `resume_argv(row)` | argv list for resuming, e.g. `["claude", "-r", id]` |
+| `current_mtime()` *(optional)* | Newest mtime (epoch seconds) in this harness's store, or None if unknown/empty. Added beyond the original four members to support `detect_current_any()`, which ranks the most-recently-active session across every registered harness; a harness that doesn't implement it inherits the base class default (`None`, treated as least-recent). |
 
 A module-level `HARNESSES` ordered dict registers the four adapters. The
 existing Claude functions (`find_transcript`, `extract_metadata`,
@@ -87,22 +88,33 @@ theoretical collision).
 
 ## Per-harness adapters
 
-The adapter *interface* above is fixed. Store paths, transcript formats, and
-resume flags for the three new harnesses are recorded here as expectations;
-**each adapter's implementation starts with a verify-locally step** against
-the user's installed copy (all three are installed), and the plan treats the
-verified reality as authoritative over this table.
+**Verified 2026-07-29** against each harness's actual installed copy (codex
+0.146.0, opencode 1.18.9, pi 0.82.1) and cross-checked against the
+implementation in `apark.py`, the capture notes in
+`tests/fixtures/pi/README.md` / `tests/fixtures/opencode/README.md`, and the
+install-target comments in each `commands/<harness>/park.md`. This table
+replaces the pre-implementation expectations that used to live here — store
+shapes turned out to differ from the original guess in every non-claude row
+(opencode is SQLite, not per-project JSON; codex's rollout path was wrong;
+pi's session-id-in-filename scheme needed the mangled-cwd rule spelled out).
 
-| Harness | Expected store | Expected resume | Command file location |
+| Harness | Store | Resume | Command file location |
 |---|---|---|---|
-| opencode | `~/.local/share/opencode/` (per-project session JSON) | `opencode --session <id>` (or current equivalent) | `~/.config/opencode/command/*.md` (frontmatter markdown) |
-| codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | `codex resume <id>` | `~/.codex/prompts/*.md` |
-| pi | to verify | to verify | to verify |
+| claude | JSONL, one file per session: `~/.claude/projects/<mangled-cwd>/<session-id>.jsonl` | `claude -r <id>` | `~/.claude/commands/*.md` |
+| codex | SQLite: `~/.codex/state_N.sqlite`, highest `N` wins; `threads` table (`id`, `cwd`, `name`/`title`, `first_user_message`/`preview`, `git_branch`, recency columns) | `codex resume <id>` | `~/.codex/prompts/*.md` (i.e. `$CODEX_HOME/prompts/`) |
+| opencode | SQLite, fixed filename: `~/.local/share/opencode/opencode.db` (WAL; `-wal` sidecar's mtime also considered for freshness); `session` table (`id`, `directory`, `title`, `time_updated`, `time_archived`) direct-column for cwd/title, joined with `message`→`part` (matched on `message_id`, filtered to `role="user"` / `type="text"`) for `last_prompt` since no flat prompt column exists | `opencode -s <id>` | `~/.config/opencode/command/*.md` (singular; the binary and current docs both also accept the plural `commands/`) |
+| pi | JSONL: `~/.pi/agent/sessions/<mangled-cwd>/<timestamp>_<session-id>.jsonl` — mangled-cwd is `"--" + cwd.strip("/").replace("/", "-") + "--"` (double-dash-wrapped, distinct from claude's single-leading-dash scheme); session id is the substring after the filename's first `_`, not the whole basename | `pi --session <id>` | `~/.pi/agent/prompts/*.md` |
 
-Metadata gaps are fine: adapters return what the format provides; DB columns
-are nullable and `add`'s merge logic already copes. The live-git-branch
-override (`current_git_branch(cwd)`) applies to every harness since it reads
-the repo, not the transcript.
+opencode and pi don't persist git branch at all. codex's `threads` table does
+have a `git_branch` column, which `CodexHarness.extract_metadata` reads when
+present (covered by `tests/test_harness.py`) — but the user's local
+`state_N.sqlite` has 0 rows to check, so whether codex actually populates
+that column in practice is unverified. PR info is persisted by none of the
+three (stays claude-only, per Non-goals). apark's live
+`current_git_branch(cwd)` fallback covers branch for every harness
+regardless, including codex if its own column ever comes back empty.
+Metadata gaps are otherwise fine: adapters return what the format provides;
+DB columns are nullable and `add`'s merge logic already copes.
 
 ## Command files
 
